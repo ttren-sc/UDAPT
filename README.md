@@ -145,6 +145,8 @@ This demo reproduces an entire UDAPT workflow in three commands.
 
 ```
 # 1. Data process: scRNA-seq dataset sc_data,and bulk RNA-seq data testX
+## 1.1 Data preprocess
+python -m udapt.
 ## 1.1. simulate pseudo-bulk RNA-seq data using sc_data
 trainX, trainy = generate_simulated_data(sc_data, outname=None,
                             d_prior=None,
@@ -162,7 +164,7 @@ props, signature = predict(trainX, trainy, testX, inter_genes, n, k, shape = 128
 ## 6. Detailed Usage Guidance
 ### 6.1 Simulate pseudo-bulk RNA-seq data using scRNA-seq data
 ```
-python udapt/train_pretrain.py \
+python udapt/train.py \
     --data data/pseudobulk/ \
     --config udapt/config_default.yaml
 ```
