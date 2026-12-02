@@ -1,0 +1,23 @@
+# ===================== Dataset =====================
+dataset: "Tabular"
+name: "Marrow"
+src: "droplet"
+tgt: "smart"
+train_num: 5000
+test_num: 500
+seed: 26
+
+# ===================== Hyperparameter =====================
+lr_pre: 1e-4
+lr_train: 5e-5
+lambda_adv: 0.01
+scaling_axis: "sample"
+VAR_TH:  0.6
+VAL_RATIO:  0.15
+MAX_EPOCH_PRE: 150
+MAX_EPOCH_FINE: 100
+PATIENCE_PRE: 15
+MIN_EPOCH_PRE: 30
+PATIENCE_FINE: 25
+MIN_EPOCH_FINE: 20
+WARMUP_EPOCHS: 30  #λ warmup

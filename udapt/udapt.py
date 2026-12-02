@@ -307,7 +307,7 @@ def train_adda_stable(num_epochs, lr, save_step, autoencoder, discriminator,
                 feat_tgt_init.view(feat_tgt_init.size(0), -1)
             ).item()
         autoencoder.train()
-        print(f"[ADDA-v3] Dynamic λ | λ_max={lambda_adv} | init_MMD={init_mmd:.6f} | warmup={warmup_epochs}ep")
+        print(f"Dynamic λ | λ_max={lambda_adv} | init_MMD={init_mmd:.6f} | warmup={warmup_epochs}ep")
 
     best_val_loss = float('inf')
     early_stop_counter = 0
@@ -404,10 +404,6 @@ def train_adda_stable(num_epochs, lr, save_step, autoencoder, discriminator,
         avg_dom = np.mean(ep_dom)
         avg_fake = np.mean(ep_fake)
 
-        print(f"[ADDA-v3] Epoch {epoch + 1}/{num_epochs} | "
-              f"Pred: {avg_pred:.4f} | Dom: {avg_dom:.4f} | DA: {avg_fake:.4f} | "
-              f"λ: {lambda_current:.6f} | MMD: {mmd_value:.6f}")
-
         # 验证集早停
         if val_loader is not None:
             autoencoder.eval()
@@ -428,17 +424,14 @@ def train_adda_stable(num_epochs, lr, save_step, autoencoder, discriminator,
             else:
                 early_stop_counter += 1
 
-            print(f"  Val loss: {val_loss:.4f} | Best: {best_val_loss:.4f} | "
-                  f"Patience: {early_stop_counter}/{patience}")
-
             if not force_fixed_epochs:
                 if epoch + 1 >= min_epochs and early_stop_counter >= patience:
-                    print(f"[ADDA-v3] Early stopping at epoch {epoch + 1}")
+                    print(f"Early stopping at epoch {epoch + 1}")
                     break
 
     if best_autoencoder_state is not None:
         autoencoder.load_state_dict(best_autoencoder_state)
-        print(f"[ADDA-v3] Restored best model (val_loss={best_val_loss:.4f})")
+        print(f"Restored best model (val_loss={best_val_loss:.4f})")
 
     return autoencoder, discriminator
 
