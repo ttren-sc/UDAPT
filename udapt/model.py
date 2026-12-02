@@ -20,7 +20,7 @@ def get_norm_layer(norm_type, num_features):
 
 
 class AutoEncoder(nn.Module):
-    def __init__(self, idm, shape, k, norm_type='bn', dropout_p=0.3, max_n=5):
+    def __init__(self, idm, shape, k, norm_type='bn', dropout_p=0.3):
         """
         norm_type: 'bn' (BatchNorm) 或 'ln' (LayerNorm)
         dropout_p: Dropout 概率，默认 0.3
@@ -99,18 +99,6 @@ class AutoEncoder(nn.Module):
         z = self.predict(z_dis)
 
         z = F.hardtanh(z, 0, 1)
-        # if self.state == 'test':
-        #     z = self.refraction(z)
-
-        # if self.state == 'train':
-        #     pass
-        # elif self.state == 'test':
-        #     z = F.relu(z)
-        #     z = self.refraction(z)
-
-        # ★ 训练时：relu + clamp(上限1)，保证有界且梯度不消失
-        # z = torch.clamp(F.softplus(z), min=0, max=self.max_n)  # 防止极端值
-        # z = torch.clamp(F.softplus(z, beta=2.0), max=1.0)
 
         # ★ 测试时：额外归一化
         if self.state == 'test':

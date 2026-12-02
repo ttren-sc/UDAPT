@@ -127,9 +127,9 @@ Sample3 | 135 | 590 | 41 | 260
 
 UDAPT outputs:
 
-- props: Cell-type proportion matrix
+- props: Cell-type proportion matrix (predicted fractions for each bulk sample)
 
-- signature: Signature matrix
+- signature: Signature matrix (gene expression profile per cell type)
 
 Output file example of the main result props:
 
@@ -139,83 +139,189 @@ Sample1 | 0.21 | 0.54 | 0.12 | 0.13
 Sample2 | 0.19 | 0.56 | 0.10 | 0.15
 
 ## 5. Quick Start: An end-to-end demo
-Using example pseudo-bulk RNA-seq data in the 3th section.
 
-This demo reproduces an entire UDAPT workflow in three commands.
+This demo shows how to run UDAPT using the example pseudo-bulk datasets from Section 3.
 
 ```
-# 1. Data process: scRNA-seq dataset sc_data,and bulk RNA-seq data testX
-## 1.1 Data preprocess
-python -m udapt.
-## 1.1. simulate pseudo-bulk RNA-seq data using sc_data
-trainX, trainy = generate_simulated_data(sc_data, outname=None,
-                            d_prior=None,
-                            n=500, samplenum=5000,
-                            random_state=None, sparse=True, sparse_prob=0.5,
-                            rare=False, rare_percentage=0.4)
-## 1.2. data preprocess
-trainX, testX, inter_genes = ProcessInputData(trainX, testX, sep=None, datatype='counts', variance_threshold=0.98,scaler="mms", genelenfile=None)
+import pandas as pd
+import numpy as np
+from udapt import train_model, predict
 
-# 2. Predict cell type proportion
-props, signature = predict(trainX, trainy, testX, inter_genes, n, k, shape = 128, batch_size=128, seed=0, run=1, iters_pre =1000, iters_fine=200, lr_pre = 1e-4, lr_train = 1e-4)
+# --- Load example data ---
+train = pd.HDFStore('./data/training_data/Marrow_droplet.h5')
+train_X = train['X_src'].values      # source pseudo-bulk (5000 samples)
+train_y = train['y_src'].values      # source cell-type proportions
 
+test = pd.HDFStore('./data/test_data/Marrow_smart.h5')
+test_X = test['X_tgt'].values        # target pseudo-bulk (500 samples)
+test_y = test['y_tgt'].values        # target cell-type proportions (for evaluation)
+
+# --- Process the data ---
+train_X, test_X, inter_genes = ProcessInputData(train_X, test_X, sep=None, datatype='counts', variance_threshold=0.9, scaler="mms", genelenfile=None, scaler_axis='sample')
+
+# --- Train the model ---
+autoencoder, discriminator = train_model(
+    train_X, train_y,
+    test_X, test_y,
+    n=train_X.shape[1],              # number of genes
+    k=train_y.shape[1],              # number of cell types
+    shape=128,                       # hidden dimension
+    batch_size=128,
+    seed=42,
+    epoch_pre=150,                   # pretraining epochs
+    epoch_fine=100,                  # domain adaptation epochs
+    lr_pre=1e-4,                     # pretraining learning rate
+    lr_train=5e-6,                   # fine-tuning learning rate
+    lambda_grl=0.01,                 # gradient reversal weight
+    patience_pre=25,                 # early stopping patience (pretrain)
+    patience_fine=20,                # early stopping patience (fine-tune)
+    min_epochs=10,                   # minimum epochs before early stop
+    val_ratio=0.15,                  # validation split ratio
+    force_fixed_pre=False,           # set True to disable early stopping
+    force_fixed_fine=False,
+    dropout_p=0.3
+)
+
+# --- Predict cell-type proportions ---
+props, signature = predict(
+    train_X, train_y,
+    test_X, test_y,
+    inter_genes=None,                # pass gene list if available
+    n=train_X.shape[1],
+    k=train_y.shape[1],
+    shape=128,
+    batch_size=128,
+    seed=42,
+    epoch_pre=150,
+    epoch_fine=100,
+    lr_pre=1e-4,
+    lr_train=5e-6,
+    lambda_grl=0.01,
+    patience=30,
+    min_epochs=10,
+    val_ratio=0.15,
+    force_fixed_pre=False,
+    force_fixed_fine=False,
+    dropout_p=0.3,
+    transductive=True               # True: all test samples used for training+prediction
+                                    # False: inductive mode (requires inductive_ratio)
+)
+
+print("Predicted proportions:")
+print(props.head())
+print("Signature matrix:")
+print(signature.head())
 ```
 
 ## 6. Detailed Usage Guidance
 ### 6.1 Simulate pseudo-bulk RNA-seq data using scRNA-seq data
 ```
-python udapt/train.py \
-    --data data/pseudobulk/ \
-    --config udapt/config_default.yaml
+from udapt.simulation import generate_simulated_data
+
+trainX, trainy = generate_simulated_data(
+    sc_data,                    # scRNA-seq expression matrix (cells × genes)
+    outname=None,
+    d_prior=None,               # prior distribution over cell types
+    n=500,                      # number of genes to select
+    samplenum=5000,             # number of pseudo-bulk samples to generate
+    random_state=42,
+    sparse=True,                # apply sparsity
+    sparse_prob=0.5,
+    rare=False,                 # include rare cell types
+    rare_percentage=0.4
+)
 ```
 
-### 6.2 Domain Adaptation
+### 6.2 Data preprocessing
 ```
-python udapt/train_adapt.py \
-    --real data/example_bulk/ \
-    --pseudo data/pseudobulk/ \
-    --config udapt/config_default.yaml
-```
+from udapt.utils import ProcessInputData
 
-### 6.3 Predicting new bulk samples
-```
-python udapt/predict.py \
-    --model checkpoints/udapt_adapt.pth \
-    --input new_bulk.csv \
-    --output predictions.csv
+trainX, testX, inter_genes = ProcessInputData(
+    trainX, testX,
+    sep=None,
+    datatype='counts',          # 'counts' or 'tpm'
+    variance_threshold=0.98,    # keep top 98% most variable genes
+    scaler="mms",              # "mms" (MinMaxScaler) or None
+    genelenfile=None
+)
 ```
 
-## 7. Runtime Requirements
-UDAPT runs efficiently on the GPU.
+### 6.3 Training with custom parameters
+```
+from udapt import train_model
 
-The GPU runtime of end-to-end Marrow demo:
+autoencoder, discriminator = train_model(
+    train_X, train_y,          # source domain (simulated pseudo-bulk)
+    test_X, test_y,            # target domain (real bulk)
+    n, k, shape=128, batch_size=128,
+    seed=42,
+    epoch_pre=150, epoch_fine=100,
+    lr_pre=1e-4, lr_train=5e-6,
+    lambda_grl=0.01,
+    patience_pre=25, patience_fine=20,
+    min_epochs=10, val_ratio=0.15,
+    force_fixed_pre=False,     # True = run all epochs, ignore early stopping
+    force_fixed_fine=False,
+    dropout_p=0.3
+)
+```
 
-Task | GPU Runtime
----|---
-Pretraining	| 112.33 s
-Domain adaptation	| 27.11 s
-Predict 500 bulk samples	| 0.002 s
-Total time | 139.442 s
+### 6.4 Advanced: Dynamic λ_GRL and Early Stopping
 
-## 8. Licence and Attribution
+UDAPT's train_adda_stable() supports dynamic gradient reversal weight:
+
+```
+# λ_current = λ_max × min(1, MMD_t/MMD_0) × min(1, epoch/warmup)
+autoencoder, discriminator = train_adda_stable(
+    num_epochs=100, lr=5e-6, save_step=10,
+    autoencoder=autoencoder, discriminator=discriminator,
+    src_data_loader=src_loader, tgt_data_loader=tgt_loader,
+    lambda_grl=0.01,              # λ_max
+    dynamic_lambda=True,          # enable dynamic λ
+    warmup_epochs=20,             # warmup period
+    patience=20, min_epochs=10,
+    val_loader=val_loader,
+    force_fixed_epochs=False
+)
+```
+
+Early stopping is available for both pretraining (EarlyStopping_pre) and fine-tuning. Set force_fixed_pre=True or force_fixed_fine=True to disable early stopping and run for the full number of epochs.
+
+### 6.5 Prediction modes
+```
+# Transductive mode (default): all target samples participate in adaptation
+props, signature = predict(..., transductive=True)
+
+# Inductive mode: split target into adaptation set and evaluation set
+props, signature = predict(..., transductive=False, inductive_ratio=0.7)
+# 70% of target used for adaptation, 30% held out for evaluation
+```
+
+## 7. Licence and Attribution
 This project is based on [TAPE-main](https://github.com/poseidonchan/TAPE), specifically using the following components:
 - Data simulation module (`simulation.py`)
 - Data preprocessing functions (`utils.py`)
 - Core neural network architecture (`model.py`)
 
-### 8.1 Original License
+### 7.1 Original License
 The original project is licensed under the [GNU General Public License v3.0](https://github.com/poseidonchan/TAPE/blob/main/LICENSE).
 
-### 8.2 Derivative Works License
+### 7.2 Derivative Works License
 This derivative work is also licensed under the GNU General Public License v3.0. For details, see the [LICENSE](https://github.com/ttren-sc/UDAPT/blob/master/LICENSE) file.
 
-### 8.3 Main change Notes
+### 7.3 Main change Notes
 We have made the following major improvements to the original code:
 1. Expanded the architecture to support further domain adaptation 
 2. Optimized the model training process
 3. Add two performance evaluation metrics: Root Mean Square Error (RMSE) and Pearson Correlation Coefficient (Pearson)
 
-## 9. Contact
+New key features：
+- **Adversarial domain adaptation**: Align source (simulated) and target (real bulk) feature distributions
+- **Dynamic λ_adv**: Automatically adjusts the adversarial regularization strength balance weight based on MMD distance and training warmup
+- **Early stopping**: Supports validation-based early stopping for both pretraining and fine-tuning
+- **Transductive & Inductive modes**: Flexible prediction modes for different experimental designs
+
+## 8. Contact
 
 For inquiries or issues:
 

@@ -12,9 +12,9 @@ import torch.nn.functional as F
 from torch.autograd import Variable
 from torch.utils.data import DataLoader
 import matplotlib.pyplot as plt
-from UDAPT_corr.utils import (MyDataset, trainTestSplit, preprocess, ProcessInputData)
-from UDAPT_corr.evaluation import CCCscore, output_eval
-from UDAPT_corr.model import AutoEncoder, Discriminator  # ← 统一从 model.py 导入
+from utils import (MyDataset, trainTestSplit, preprocess, ProcessInputData)
+from evaluation import CCCscore, output_eval
+from model import AutoEncoder, Discriminator  # ← 统一从 model.py 导入
 
 use_cuda = torch.cuda.is_available()
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -260,20 +260,16 @@ def pre_train_with_early_stopping(autoencoder, train_loader, val_loader,
 
 def train_adda_stable(num_epochs, lr, save_step, autoencoder, discriminator,
                          src_data_loader, tgt_data_loader,
-                         alpha_predict=1.0, lambda_grl=0.01,
+                         alpha_predict=1.0, lambda_adv=0.01,
                          alpha_recon=1.0, k=4, patience=20,
                          val_loader=None, min_epochs=10,
                          force_fixed_epochs=False,
                          dynamic_lambda=True,    # ★ 动态λ开关
                          warmup_epochs=20):      # ★ warmup轮数
     """
-    更新版 v3：
-    - λ_GRL 动态：λ = λ_max * min(1, MMD_t/MMD_0) * min(1, epoch/warmup)
+    - λ_adv 动态：λ = λ_max * min(1, MMD_t/MMD_0) * min(1, epoch/warmup)
     - MMD 用整个 epoch 所有 batch 累积计算
     """
-    import torch.nn as nn
-    import torch.nn.functional as F
-    from UDAPT_corr.udapt import gaussian_mmd, make_variable
 
     criterion_predict = nn.L1Loss()
     criterion_recon = nn.L1Loss()
@@ -311,7 +307,7 @@ def train_adda_stable(num_epochs, lr, save_step, autoencoder, discriminator,
                 feat_tgt_init.view(feat_tgt_init.size(0), -1)
             ).item()
         autoencoder.train()
-        print(f"[ADDA-v3] Dynamic λ | λ_max={lambda_grl} | init_MMD={init_mmd:.6f} | warmup={warmup_epochs}ep")
+        print(f"[ADDA-v3] Dynamic λ | λ_max={lambda_adv} | init_MMD={init_mmd:.6f} | warmup={warmup_epochs}ep")
 
     best_val_loss = float('inf')
     early_stop_counter = 0
@@ -329,9 +325,9 @@ def train_adda_stable(num_epochs, lr, save_step, autoencoder, discriminator,
         if dynamic_lambda:
             mmd_ratio = min(1.0, mmd_value_ref / max(init_mmd, 1e-8))
             warmup_factor = min(1.0, (epoch + 1) / max(1, warmup_epochs))
-            lambda_current = lambda_grl * mmd_ratio * warmup_factor
+            lambda_current = lambda_adv * mmd_ratio * warmup_factor
         else:
-            lambda_current = lambda_grl
+            lambda_current = lambda_adv
 
         for step, ((src_x, src_y), (tgt_x, _)) in enumerate(zip(src_data_loader, tgt_data_loader)):
             src_x = make_variable(src_x).float()
@@ -384,17 +380,6 @@ def train_adda_stable(num_epochs, lr, save_step, autoencoder, discriminator,
             feat_src_all.append(feat_src.detach().cpu())
             feat_tgt_all.append(feat_tgt.detach().cpu())
 
-        # MMD 计算
-        # with torch.no_grad():
-        #     feat_src_cat = torch.cat(feat_src_all, dim=0).view(len(feat_src_all), -1) if len(feat_src_all[0].shape) > 1 else torch.cat(feat_src_all, dim=0).view(torch.cat(feat_src_all, dim=0).size(0), -1)
-        #     feat_tgt_cat = torch.cat(feat_tgt_all, dim=0).view(len(feat_tgt_all), -1) if len(feat_tgt_all[0].shape) > 1 else torch.cat(feat_tgt_all, dim=0).view(torch.cat(feat_tgt_all, dim=0).size(0), -1)
-        #     # 简化写法：
-        #     feat_src_cat = torch.cat(feat_src_all, dim=0).view(torch.cat(feat_src_all, dim=0).size(0), -1)
-        #     feat_tgt_cat = torch.cat(feat_tgt_all, dim=0).view(torch.cat(feat_tgt_all, dim=0).size(0), -1)
-        #     mmd_value = gaussian_mmd(feat_src_cat, feat_tgt_cat).item()
-        #     mmd_list.append(mmd_value)
-        #     mmd_value_ref = mmd_value  # ★ 更新供下轮使用
-
         with torch.no_grad():
             # 安全展平每个chunk再拼接（兼容最后一个batch样本数不同的情况）
             feat_src_parts = []
@@ -423,7 +408,7 @@ def train_adda_stable(num_epochs, lr, save_step, autoencoder, discriminator,
               f"Pred: {avg_pred:.4f} | Dom: {avg_dom:.4f} | DA: {avg_fake:.4f} | "
               f"λ: {lambda_current:.6f} | MMD: {mmd_value:.6f}")
 
-        # 验证集早停（完全不变）
+        # 验证集早停
         if val_loader is not None:
             autoencoder.eval()
             val_loss = 0.0
@@ -459,17 +444,14 @@ def train_adda_stable(num_epochs, lr, save_step, autoencoder, discriminator,
 
 # ===================== 主训练流程 =====================
 def train_model(train, train_y, test, test_y, n, k, shape=128, batch_size=128,
-                seed=42, run=1, epoch_pre=150, epoch_fine=100,
-                lr_pre=1e-4, lr_train=5e-6, lambda_grl=0.01,
-                patience_pre=25, patience_fine=20, min_epochs=10, val_ratio=0.1,
+                seed=27, run=1, epoch_pre=150, epoch_fine=100,
+                lr_pre=1e-4, lr_train=5e-6, lambda_adv=0.01,
+                patience_pre=25, patience_fine=20,
+                min_epochs_pre=10, min_epochs_fine=10,  # ★ 拆成两个
+                val_ratio=0.15,
                 force_fixed_pre=False, force_fixed_fine=False,
-                dropout_p=0.3, max_n=5, **kwargs):
-    """
-    主训练流程。支持 val_ratio=0 跳过验证集。
-    验证集：从源域分层划分，剩余源域再送入trainTestSplit；
-    验证集同时用于预训练、微调阶段早停；
-    force_fixed 仅控制是否关闭早停，不删除验证集。
-    """
+                dropout_p=0.3, **kwargs):
+
     reproducibility(seed)
 
     if isinstance(train_y, pd.DataFrame):
@@ -511,7 +493,7 @@ def train_model(train, train_y, test, test_y, n, k, shape=128, batch_size=128,
     source_dt, pre_dt, source_prop, pre_prop = trainTestSplit(
         train_remain, train_y_remain, test.shape[0], seed=seed)
 
-    print(f"Epoch pre: {epoch_pre}, Epoch fine: {epoch_fine}, Lambda GRL: {lambda_grl}")
+    print(f"Epoch pre: {epoch_pre}, Epoch fine: {epoch_fine}, Lambda ADV: {lambda_adv}")
     print(f"Pre-train: {'fixed epochs' if force_fixed_pre else 'early stopping'}, "
           f"Fine-tune: {'fixed epochs' if force_fixed_fine else 'early stopping'}")
 
@@ -519,7 +501,7 @@ def train_model(train, train_y, test, test_y, n, k, shape=128, batch_size=128,
     pre_trainloader = DataLoader(pre_data, batch_size=batch_size, shuffle=True)
 
     autoencoder_me = AutoEncoder(n, shape=shape, k=k,
-                                 norm_type=norm_type, dropout_p=dropout_p, max_n=max_n,)
+                                 norm_type=norm_type, dropout_p=dropout_p)
     discriminator_me = Discriminator(shape=shape, k=k, hidden_dim=32,
                                      norm_type=norm_type, dropout_p=dropout_p)
     autoencoder_me.to(device)
@@ -543,7 +525,7 @@ def train_model(train, train_y, test, test_y, n, k, shape=128, batch_size=128,
             num_epochs=epoch_pre,
             lr=lr_pre,
             patience=patience_pre,
-            min_epochs=min_epochs,
+            min_epochs=min_epochs_pre,
             verbose=True,
             force_fixed_epochs=force_fixed_pre
         )
@@ -571,11 +553,11 @@ def train_model(train, train_y, test, test_y, n, k, shape=128, batch_size=128,
         src_data_loader=src_loader,
         tgt_data_loader=tgt_loader,
         alpha_predict=1.0,
-        lambda_grl=lambda_grl,
+        lambda_adv=lambda_adv,
         alpha_recon=1.0,
         k=k,
         patience=patience_fine,
-        min_epochs=min_epochs,
+        min_epochs=min_epochs_pre,
         val_loader=ft_val_loader,
         force_fixed_epochs=force_fixed_fine
     )
@@ -585,12 +567,20 @@ def train_model(train, train_y, test, test_y, n, k, shape=128, batch_size=128,
 
 # ===================== 预测接口 =====================
 def predict(train_X, train_y, test_X, test_y, inter_genes, n, k, shape=128, batch_size=128,
-            seed=42, run=1, epoch_pre=50, epoch_fine=30, lr_pre=1e-4, lr_train=5e-6,
-            lambda_grl=0.001, inductive_ratio=None, patience=30, min_epochs=10,
-            scratch_mode=False, use_validation=True, val_ratio=0.1,
-            dropout_rate=0.3, batchnorm_momentum=0.1, leaky_relu_slope=0.01,
+            seed=42, run=1, epoch_pre=150, epoch_fine=100, lr_pre=1e-4, lr_train=5e-6,
+            lambda_adv=0.01, inductive_ratio=None,
+            # ★ 预训练早停参数（独立）
+            patience_pre=25, min_epochs_pre=10,
+            # ★ 微调早停参数（独立）
+            patience_fine=20, min_epochs_fine=10,
+            # ★ 通用参数
+            use_validation=True, val_ratio=0.1,
             force_fixed_pre=False, force_fixed_fine=False,
-            dropout_p=0.3, max_n=5.0,
+            dropout_p=0.3,
+            # ★ ADDA 高级参数
+            dynamic_lambda=True, warmup_epochs=20,
+            alpha_predict=1.0, alpha_recon=1.0,
+            # ★ 模式控制
             transductive=None,):
     """
     预测接口（支持 Transductive / Inductive 双模式）。
@@ -602,7 +592,13 @@ def predict(train_X, train_y, test_X, test_y, inter_genes, n, k, shape=128, batc
     模式判断：
       transductive=True  → 强制 transductive（全部 test 参与训练+预测）
       transductive=False → 强制 inductive（需要 inductive_ratio < 1.0）
-      transductive=None  → 由 inductive_ratio 决定
+      transductive=None  → 由 inductive_ratio 决定（None或>=1.0 → transductive）
+
+    早停参数：
+      patience_pre:    预训练早停耐心值（连续N个epoch不改善则停）
+      min_epochs_pre:  预训练最小训练轮数（在此之前不做早停判断）
+      patience_fine:   微调早停耐心值
+      min_epochs_fine: 微调最小训练轮数
     """
     # ===================== 模式判定 =====================
     if transductive is True:
@@ -619,6 +615,14 @@ def predict(train_X, train_y, test_X, test_y, inter_genes, n, k, shape=128, batc
 
     print(f"[predict] Mode: {mode}")
     print(f"[predict] train_X: {train_X.shape}, test_X: {test_X.shape}")
+    print(f"[predict] Early stopping: pre(patience={patience_pre}, min_ep={min_epochs_pre}) | "
+          f"fine(patience={patience_fine}, min_ep={min_epochs_fine})")
+
+    # 如果关闭验证，强制关闭早停
+    if not use_validation:
+        val_ratio = 0.0
+        force_fixed_pre = True
+        force_fixed_fine = True
 
     # ===================== Inductive 模式 =====================
     if mode == 'inductive':
@@ -633,13 +637,13 @@ def predict(train_X, train_y, test_X, test_y, inter_genes, n, k, shape=128, batc
             seed=seed, run=run,
             epoch_pre=epoch_pre, epoch_fine=epoch_fine,
             lr_pre=lr_pre, lr_train=lr_train,
-            lambda_grl=lambda_grl,
-            patience=patience, min_epochs=min_epochs,
+            lambda_adv=lambda_adv,
+            patience_pre=patience_pre, patience_fine=patience_fine,
+            min_epochs=min_epochs_pre,  # train_model 内部会复用此值，见下方说明
             val_ratio=val_ratio,
             force_fixed_pre=force_fixed_pre,
             force_fixed_fine=force_fixed_fine,
-            dropout_p=dropout_p,
-            max_n=max_n
+            dropout_p=dropout_p
         )
 
         autoencoder_me.eval()
@@ -667,8 +671,9 @@ def predict(train_X, train_y, test_X, test_y, inter_genes, n, k, shape=128, batc
             seed=seed, run=run,
             epoch_pre=epoch_pre, epoch_fine=epoch_fine,
             lr_pre=lr_pre, lr_train=lr_train,
-            lambda_grl=lambda_grl,
-            patience=patience, min_epochs=min_epochs,
+            lambda_adv=lambda_adv,
+            patience_pre=patience_pre, patience_fine=patience_fine,
+            min_epochs=min_epochs_pre,
             val_ratio=val_ratio,
             force_fixed_pre=force_fixed_pre,
             force_fixed_fine=force_fixed_fine,

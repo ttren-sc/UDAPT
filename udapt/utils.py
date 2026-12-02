@@ -167,7 +167,7 @@ def ProcessInputData(train_x, test_x, sep=None, datatype='counts', variance_thre
 
 
 def ProcessInputData_intersect_both(
-    train_x, test_x, datatype='counts', variance_threshold=0.85,
+    train_x, test_x, datatype='counts', variance_threshold=0.9,
     scaler="mms", genelenfile=None, log_transform=False, scaler_axis='gene',
     test_variance_threshold=None
 ):
